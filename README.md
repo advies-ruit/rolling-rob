@@ -31,6 +31,19 @@ vader.nl, included with its maker's permission. `three/build.py` adds the
 3D world to it with small text replacements, each checked to match exactly
 once, and writes the page into the site at `3d/` (`tools/build-web.sh`).
 
+### Race rooms
+
+Since 3.0 friends can race each other live: open the 3D page with
+`?room=<name>` (letters, digits and `-`), e.g.
+https://advies-ruit.github.io/rolling-rob/3d/?room=friday, everyone in the
+same room presses **K**, and with two or more ready a level (2 to 10) is
+picked and counted down. A wall of fire rolls in from behind; first over the
+finish wins. Up to 8 players a room. Only the key presses travel: every page
+replays the others through the game's own physics, so a time that does not
+follow from the keys is caught. The room server is `mp-server/` (a
+Cloudflare Worker with a Durable Object per room; see its README),
+`three/mp.js` the page's side.
+
 ## Level 11
 
 Levels 1-10 are the original's. Level 11, Beyond the Summit, is a bonus
