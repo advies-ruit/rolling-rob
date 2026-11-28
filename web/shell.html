@@ -46,6 +46,14 @@
   #bar > div { height: 100%; width: 0; background: var(--gold); transition: width .2s; }
   #reload { font: inherit; font-size: 14px; font-weight: 600; color: #111; background: var(--gold);
     border: 0; border-radius: 6px; padding: 8px 20px; cursor: pointer; }
+  /* Retro: the console ports, each in its own repository (ROM on its
+   * Releases page). A small row under the cards, links only. */
+  #retro { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; align-items: center; font-size: 13px; }
+  #retro > span { color: var(--dim); margin-right: 2px; }
+  #retro a { color: var(--gold); text-decoration: none; border: 1px solid #444; border-radius: 6px;
+    padding: 5px 10px; background: #1a1f1a; }
+  #retro a:hover, #retro a:focus-visible { border-color: var(--gold); outline: none; }
+  #retro small { color: var(--dim); }
   #notice { color: #e0b050; font-size: 13px; max-width: 460px; }
   #notice:empty { display: none; }
   /* Three cards, one per game: the original (original.html, the copy kept
@@ -140,6 +148,10 @@
       <p>The original game itself in a 3D world, with shadows and effects, ghosts to race and a planned speedrun.</p>
       <span class="btn alt">Play 3D</span>
     </a>
+  </div>
+  <div id="retro"><span>Retro:</span>
+    <a href="https://github.com/advies-ruit/rolling-rob-snes/releases/latest" target="_blank" rel="noopener">Super Nintendo <small>ROM</small></a>
+    <a href="https://github.com/advies-ruit/rolling-rob-gba/releases/latest" target="_blank" rel="noopener">Game Boy Advance <small>ROM</small></a>
   </div>
   <div id="notice"></div>
   <div id="offline"></div>
