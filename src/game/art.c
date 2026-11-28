@@ -716,10 +716,22 @@ static void step(steps_t * t, const char * what)
     t->tl = now;
 }
 
+/* Memory for the GPU (the PSP's GE wants 16-byte aligned textures), freed
+ * with free(). MinGW has no aligned_alloc; 64-bit Windows' malloc already
+ * gives 16 bytes, and only the PSP draws from these. */
+static void * gpu_alloc(size_t n)
+{
+#if defined(_WIN32)
+    return malloc(n);
+#else
+    return aligned_alloc(16, (n + 15) & ~(size_t)15);
+#endif
+}
+
 uint32_t * rr_art_to_gpu(const uint32_t * px, int w, int h, int * stride)
 {
     int st = (w + 3) & ~3;
-    uint32_t * out = aligned_alloc(16, (size_t)st * (size_t)(h > 0 ? h : 1) * 4);
+    uint32_t * out = gpu_alloc((size_t)st * (size_t)(h > 0 ? h : 1) * 4);
     if(out == NULL) return NULL;
     for(int y = 0; y < h; y++) {
         const uint32_t * s = px + (size_t)y * w;
@@ -789,9 +801,9 @@ static bool gpu_landscape(land_t * D, int level)
                 D->bg.w, D->bg.h);
         return false;
     }
-    D->tex_gpu = aligned_alloc(16, (size_t)tile * tile * 2);
+    D->tex_gpu = gpu_alloc((size_t)tile * tile * 2);
     D->bg_stride = (D->bg.w + 7) & ~7;
-    D->bg_gpu = aligned_alloc(16, (size_t)D->bg_stride * D->bg.h * 2);
+    D->bg_gpu = gpu_alloc((size_t)D->bg_stride * D->bg.h * 2);
     if(D->tex_gpu == NULL || D->bg_gpu == NULL) {
         fprintf(stderr, "art: no memory for the landscape for the GPU\n");
         return false;
