@@ -1,0 +1,18 @@
+# Rolling Rob race rooms: one Durable Object per room, reached over a WebSocket.
+# Local: `npx wrangler@4.158.0 dev` (no account needed). Deploy: `npx wrangler@4.158.0
+# deploy` after `wrangler login`; see README.md.
+name = "rr-rooms"
+main = "worker.js"
+compatibility_date = "2026-11-01"
+
+[[durable_objects.bindings]]
+name = "ROOMS"
+class_name = "Room"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Room"]
+
+[vars]
+# pages allowed to open a room (the browser's Origin header); comma separated
+ORIGINS = "https://advies-ruit.github.io,http://localhost:8935,http://127.0.0.1:8935"
