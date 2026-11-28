@@ -84,6 +84,7 @@ where each package is started and the bot plays all levels with it):
 | `Rolling-Rob-Linux-aarch64.AppImage` | Raspberry Pi (64-bit Raspberry Pi OS), Linux arm64 | `chmod +x`, start |
 | `Rolling-Rob-Linux-armhf.AppImage` | Raspberry Pi 2, 3, 4, 5, Zero 2 with 32-bit Raspberry Pi OS (ARMv7) | `chmod +x`, start |
 | `Rolling-Rob-Linux-<arch>.tar.gz` | the same three, for a system without FUSE or with only a framebuffer | unpack, start `Rolling-Rob/rolling-rob` |
+| `Rolling-Rob-PSP.zip` | PSP with custom firmware, PS Vita with Adrenaline, PPSSPP | unzip in the memory stick's root, see below |
 
 SDL2, the art and the music are inside each one. The packaging is in
 `tools/package-linux.sh`, `tools/package-windows.sh` and
@@ -135,6 +136,37 @@ picture is written out on a thread of its own while LVGL draws the next
 one, `ROLLING_ROB_FB_THREAD=0` keeps that on LVGL's thread; `--bot` lets the bot play
 all levels where it can be watched. `tools/check-fbdev.sh` tests all this
 in CI with a file as the framebuffer (`tests/fakefb.c`).
+
+### PSP and PS Vita
+
+The game also runs on a PSP (custom firmware), a PS Vita with Adrenaline
+and in the PPSSPP emulator, at 60 fps on the 480x272 screen it was made
+for. `tools/build-psp.sh` builds `EBOOT.PBP` with the
+[pspdev](https://github.com/pspdev/pspdev) toolchain (SDL2 from its
+packages; LVGL's SDL driver needs one change for it,
+`tools/psp/lvgl-sdl-psp.patch`, applied by the script), and
+`tools/package-psp.sh` zips it with the art and the music as
+`PSP/GAME/RollingRob/`. `.github/workflows/psp.yml` does both in the
+pspdev Docker image on every push and puts the zip in a tag's release.
+
+Where the desktop draws everything with the CPU, the PSP lets its GPU (the
+GE) put the game and the HUD together (`psp_display.c`), draw the painted
+look's pictures and the original's sky and mountain (`psp_art.c`,
+`psp_vec.c`), and draw a 3D view of the level (`psp_3d.c`). The music is
+decoded by the Media Engine, the sound effects are `three/sfx.js` in C
+(`sfx.c`, on the desktop too), and the next level's pictures load in the
+background during the countdown after a finish.
+
+| Button | |
+|---|---|
+| D-pad or stick | the arrow keys |
+| Cross | jump; hold to charge |
+| Circle | Enter |
+| START | the menu |
+| SELECT | the next look |
+| Triangle, Square | music on/off, next track |
+| R | the frame counter |
+| L | a screenshot (`shot_N_*.ppm` next to `EBOOT.PBP`) |
 
 ## Tests
 

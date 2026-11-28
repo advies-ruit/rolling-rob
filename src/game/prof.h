@@ -26,6 +26,7 @@ enum {
     RR_PROF_P_WAIT,   /* display thread: waiting for the previous flip */
     RR_PROF_P_COPY,   /* display thread: game frame to the screen */
     RR_PROF_P_HUD,    /* display thread: HUD tiles over it */
+    RR_PROF_P_PAN,    /* the PSP: waiting for the flip (psp_display.c) */
     RR_PROF_N
 };
 

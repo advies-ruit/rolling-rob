@@ -15,6 +15,16 @@
  * the request and the platform layer renders it with an LVGL font.
  */
 
+/* Per-thread state of the parallel rasterizer (draw_mt.c). The PSP draws on
+ * one thread, and its toolchain turns _Thread_local into emulated TLS: a
+ * function call and a lock on every access, which cost the original look
+ * there more than its drawing. */
+#if defined(PSP) || defined(__PSP__)
+#define RR_TLS
+#else
+#define RR_TLS _Thread_local
+#endif
+
 #include <stdint.h>
 #include <stdbool.h>
 
@@ -39,12 +49,17 @@ typedef struct {
     int stride;          /* in pixels */
     int x0, y0;          /* where its top left pixel sits on the screen */
     int w, h;            /* rows and columns beyond these repeat the edge */
+    /* Or, when set, the pixel under (x, y) worked out by a function (the
+     * PSP, whose GPU draws the whole art landscape: see art.h). */
+    uint32_t (*fn)(int x, int y);
 } gfx_backdrop_t;
 extern gfx_backdrop_t gfx_backdrop;
 
 static inline uint32_t gfx_under(uint32_t d, int x, int y)
 {
-    if(d != GFX_KEY || gfx_backdrop.px == 0) return d;
+    if(d != GFX_KEY) return d;
+    if(gfx_backdrop.fn) return gfx_backdrop.fn(x, y);
+    if(gfx_backdrop.px == 0) return d;
     int sx = x - gfx_backdrop.x0, sy = y - gfx_backdrop.y0;
     sx = sx < 0 ? 0 : sx >= gfx_backdrop.w ? gfx_backdrop.w - 1 : sx;
     sy = sy < 0 ? 0 : sy >= gfx_backdrop.h ? gfx_backdrop.h - 1 : sy;
@@ -58,6 +73,27 @@ gfx_color_t gfx_rgba(int r, int g, int b, float alpha);
 gfx_color_t gfx_hsl(float h, float s, float l);
 /* Returns `c` with its alpha multiplied by `alpha` in [0,1]. */
 gfx_color_t gfx_with_alpha(gfx_color_t c, float alpha);
+
+/* Recording for a GPU (the PSP's GE): a context with `vec` set rasterizes
+ * nothing; fills, ellipses, strokes, lines and the sky gradient go into the
+ * list as device-space triangles with a colour per corner (straight alpha,
+ * the global alpha in it), to be drawn in order with source-over blending.
+ * Polygons become fans from their centre (every shape the sky and mountain
+ * draw is convex or star-shaped), radial gradients concentric rings. */
+typedef struct {
+    uint32_t c;     /* 0xAARRGGBB, straight alpha */
+    float x, y, z;  /* device pixels; z: 0, or the union group (below) */
+} gfx_vec_vtx_t;
+/* A path of several subpaths is filled as their union, as the CPU's nonzero
+ * fill does (a cloud of three ellipses): its triangles carry z = a group
+ * number > 0, the same for the whole path, and the GPU must cover each pixel
+ * of the group once (the PSP: a stencil pass, then a colour pass). */
+typedef struct {
+    gfx_vec_vtx_t * v; /* triangles, three corners each */
+    int n, max;
+    int group;         /* the last group number given out */
+    bool overflow;     /* triangles were dropped */
+} gfx_vec_t;
 
 #define GFX_MAX_STOPS 4
 #define GFX_PATH_MAX  600
@@ -128,6 +164,9 @@ typedef struct {
      * skip sky that the opaque ground will cover anyway. */
     const int16_t * col_mask;
     int col_mask_min, col_mask_max;
+
+    /* When set, shapes are recorded here instead of drawn (see gfx_vec_t). */
+    gfx_vec_t * vec;
 } gfx_ctx_t;
 
 /* --- Context --- */
@@ -194,6 +233,10 @@ void gfx_path_cover_below(gfx_ctx_t * g, int16_t * out);
 /* Sets (or with NULL clears) the column mask; see gfx_ctx_t. */
 void gfx_set_col_mask(gfx_ctx_t * g, const int16_t * mask);
 void gfx_stroke(gfx_ctx_t * g);
+/* gfx_fill() for a path that is one polyline whose x only grows, closed by
+ * two points straight below its ends (the ground). Recording (gfx_vec_t),
+ * it becomes vertical strips, which a fan could not do for every ridge. */
+void gfx_fill_below(gfx_ctx_t * g);
 
 /* --- Screen-space helpers (ignore the transform) --- */
 /* Source-over of a straight-alpha ARGB image at device (x, y). */

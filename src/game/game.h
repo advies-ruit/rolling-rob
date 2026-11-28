@@ -31,6 +31,7 @@ typedef enum {
     RR_KEY_MUSIC, /* music on/off (only where the platform plays music) */
     RR_KEY_NEXT_TRACK,
     RR_KEY_FPS,   /* frame counter on/off (desktop and web builds) */
+    RR_KEY_SFX,   /* sound effects on/off (only where the platform makes them) */
 } rr_key_t;
 
 /* view_scale: device pixels per world unit (0.25 maps the original
@@ -154,8 +155,37 @@ typedef struct {
     float level_time_ms;
 } rr_bot_view_t;
 void game_get_bot_view(rr_bot_view_t * out);
+
+/* For sound effects made outside the game (src/platform/sim/sfx.c): what
+ * they listen to, read-only. The counters only ever grow. */
+typedef struct {
+    int32_t level;
+    bool title, started, over, won;
+    float rob_x, rob_y, rob_vy;
+    int32_t rob_radius, jumps_used;
+    bool on_ground, charging;
+    float charge_power;          /* 0..1 */
+    float camera_x, view_w;
+    uint32_t explosions;         /* createExplosion() calls */
+    float explosion_x;           /* the last one's x */
+    uint32_t fireworks;          /* createFirework() calls */
+    float firework_x;
+} rr_sfx_view_t;
+void game_get_sfx_view(rr_sfx_view_t * out);
+/* Called after every fixed 60 Hz game step (NULL: none). */
+void game_set_step_hook(void (*hook)(void));
+
+void game_set_sfx_available(bool available);
+bool game_sfx_available(void);
+bool game_sfx_enabled(void);
+void game_set_sfx_enabled(bool on);           /* saves the choice */
 float game_terrain_height(float x);
 float game_terrain_slope(float x);
+/* The terrain of `level` made ahead of time (NULL: no such level), so a
+ * renderer can build it before the game gets there; the next
+ * game_goto_level(level) uses this terrain instead of a new one. Draws the
+ * same random numbers a later game_goto_level() would, only earlier. */
+const rr_terrain_t * game_peek_next_terrain(int32_t level);
 
 /* Test hook: move Rob to world x (e.g. just before the finish line). */
 void game_debug_set_rob_x(float x);

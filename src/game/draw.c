@@ -19,11 +19,11 @@
 /* Frame-local shorthand so the ported functions read like the original.
  * Thread-local: draw_mt.c runs rr_draw_frame() on several threads at once,
  * each with its own context owning a share of the rows. */
-static _Thread_local gfx_ctx_t * G;
-static _Thread_local const rr_view_t * V;
-static _Thread_local float S;            /* view scale */
-static _Thread_local float SCREEN_W_USER; /* screen width in world units */
-static _Thread_local float SCREEN_H_USER;
+static RR_TLS gfx_ctx_t * G;
+static RR_TLS const rr_view_t * V;
+static RR_TLS float S;            /* view scale */
+static RR_TLS float SCREEN_W_USER; /* screen width in world units */
+static RR_TLS float SCREEN_H_USER;
 static bool s_no_sky_mask; /* ROLLING_ROB_NO_SKY_MASK, read once in rr_draw_prepare */
 unsigned rr_draw_layers = RR_LAYER_ALL;
 static bool s_no_light; /* ROLLING_ROB_NO_LIGHT, read once in rr_draw_prepare */
@@ -387,7 +387,7 @@ static void draw_mountain(void)
 
     FILL(HEX(config->ground_color));
     ground_path(i0, i1);
-    gfx_fill(G);
+    gfx_fill_below(G);
 
     /* Ground texture - rocks, grass, GOLD VEINS, DIAMONDS, MOLES! */
     for(int i = (i0 < 1 ? 1 : i0); i <= i1 && i < t->count - 2; i++) {
@@ -1106,6 +1106,11 @@ static void draw_lights(void)
         float r = L[k].r * sc;
         if(ey + r < (float)G->y_lo || ey - r >= (float)G->y_hi) continue;
         if(ex + r < 0 || ex - r >= (float)G->w) continue;
+        if(rr_art_gpu_frame()) {
+            /* the GPU lights its own picture (art.h) */
+            if(G->row_phase == 0) rr_art_add_light(ex, ey, r, L[k].cr, L[k].cg, L[k].cb, L[k].i);
+            continue;
+        }
         apply_light(&L[k], r, ex, ey);
     }
 }
@@ -1358,13 +1363,106 @@ static void frame_setup(gfx_ctx_t * g, const rr_view_t * v, float view_scale)
 static int16_t s_sky_mask[2048];
 static bool s_sky_mask_valid;
 
+/* The GPU's sky and mountain (rr_draw_set_vec_gpu). */
+#define VEC_MAX 12288 /* corners: 4096 triangles */
+static bool s_vec_gpu, s_vec_frame;
+static gfx_vec_t s_vec;
+static gfx_vec_t s_vec_none; /* other row phases of a parallel frame: record nothing */
+static int16_t s_vec_ground[2048]; /* per column, the first row of ground */
+static uint32_t s_vec_sky[1024];   /* per row, the sky gradient */
+static uint32_t s_vec_ground_c;
+static int s_vec_w, s_vec_h;
+
+void rr_draw_set_vec_gpu(bool on)
+{
+    if(on && s_vec.v == NULL) {
+        s_vec.v = malloc(sizeof(gfx_vec_vtx_t) * VEC_MAX);
+        s_vec.max = s_vec.v ? VEC_MAX : 0;
+    }
+    s_vec_gpu = on && s_vec.v != NULL;
+}
+bool rr_draw_vec_frame(void) { return s_vec_frame; }
+const gfx_vec_t * rr_draw_vec(void) { return &s_vec; }
+
+static uint32_t vec_under(int x, int y)
+{
+    x = x < 0 ? 0 : x >= s_vec_w ? s_vec_w - 1 : x;
+    y = y < 0 ? 0 : y >= s_vec_h ? s_vec_h - 1 : y;
+    return y >= s_vec_ground[x] ? s_vec_ground_c : s_vec_sky[y];
+}
+
+static uint32_t lerp_rgb(uint32_t a, uint32_t b, float t)
+{
+    t = t < 0 ? 0 : t > 1 ? 1 : t;
+    uint32_t o = 0xFF000000u;
+    for(int sh = 0; sh <= 16; sh += 8) {
+        float ca = (float)((a >> sh) & 0xFF), cb = (float)((b >> sh) & 0xFF);
+        o |= (uint32_t)(int)(ca + (cb - ca) * t + 0.5f) << sh;
+    }
+    return o;
+}
+
+/* The frame's key fill and what lies under it (see rr_draw_set_vec_gpu). */
+static void vec_prepare(uint32_t * px, int w, int h, int stride_px, const rr_view_t * v, float view_scale)
+{
+    for(int y = 0; y < h; y++) {
+        uint32_t * row = px + (size_t)y * (size_t)stride_px;
+        for(int x = 0; x < w; x++) row[x] = GFX_KEY;
+    }
+    gfx_ctx_t g;
+    gfx_begin(&g, px, w, h, stride_px);
+    frame_setup(&g, v, view_scale);
+    const rr_level_config_t * config = &rr_levels[v->level];
+    /* as draw_sky's gradient */
+    float t0 = V->camera_y / WORLD_H, t1 = (V->camera_y + SCREEN_H_USER) / WORLD_H;
+    for(int y = 0; y < h; y++)
+        s_vec_sky[y] = lerp_rgb(HEX(config->sky_color1), HEX(config->sky_color2), t0 + (t1 - t0) * ((float)y / (float)h));
+    s_vec_ground_c = HEX(config->ground_color);
+    /* the ridge, column by column */
+    for(int x = 0; x < w; x++) s_vec_ground[x] = (int16_t)h;
+    const rr_terrain_t * t = v->terrain;
+    int i0, i1;
+    ground_range(&i0, &i1);
+    int last = i1 == t->count - 3 ? t->count - 2 : i1;
+    float ax = 0, ay = 0;
+    for(int i = i0; i <= last; i++) {
+        float bx, by;
+        gfx_user_to_device(&g, t->points[i].x, t->points[i].y, &bx, &by);
+        if(i > i0 && bx > ax) {
+            int xs = (int)ceilf(ax - 0.5f), xe = (int)ceilf(bx - 0.5f);
+            for(int x = xs < 0 ? 0 : xs; x < xe && x < w; x++) {
+                float yy = ay + (by - ay) * (((float)x + 0.5f - ax) / (bx - ax));
+                int iy = (int)ceilf(yy - 0.5f);
+                s_vec_ground[x] = (int16_t)(iy < 0 ? 0 : iy > h ? h : iy);
+            }
+        }
+        ax = bx;
+        ay = by;
+    }
+    G = NULL;
+    s_vec_w = w;
+    s_vec_h = h;
+    s_vec.n = 0;
+    s_vec.group = 0;
+    s_vec.overflow = false;
+    gfx_backdrop = (gfx_backdrop_t){ .fn = vec_under };
+}
+
 void rr_draw_sky_mask(uint32_t * px, int w, int h, int stride_px, const rr_view_t * v, float view_scale)
 {
     s_sky_mask_valid = false;
+    s_vec_frame = false;
     /* With the art the ground is a textured fill that masks the picture
      * itself, and the polygon is not drawn at all. */
     s_art = rr_art_prepare(v, view_scale, w, h);
     if(s_art) return;
+    if(s_vec_gpu && px && w <= 2048 && h <= 1024) {
+        uint64_t t0 = rr_prof_on ? rr_prof_now() : 0;
+        vec_prepare(px, w, h, stride_px, v, view_scale);
+        s_vec_frame = true;
+        if(rr_prof_on) rr_prof_add(RR_PROF_MASK, rr_prof_now() - t0);
+        return;
+    }
     if(s_no_sky_mask || w > (int)(sizeof(s_sky_mask) / sizeof(s_sky_mask[0]))) return;
     uint64_t t0 = rr_prof_on ? rr_prof_now() : 0;
     gfx_ctx_t g;
@@ -1397,9 +1495,13 @@ void rr_draw_frame(gfx_ctx_t * g, const rr_view_t * v, float view_scale)
         if(L & RR_LAYER_WORLD) P(RR_PROF_MOUNTAIN, rr_art_ground(g, v));
     }
     else {
+        /* the GPU's: recorded by row phase 0 (the others go through the
+         * same steps, so gfx_randf stays in step, and record nothing) */
+        if(s_vec_frame) g->vec = g->row_phase == 0 ? &s_vec : &s_vec_none;
         if(L & RR_LAYER_BG) P(RR_PROF_SKY, draw_sky());
         if(masked) gfx_set_col_mask(g, NULL);
         if(L & RR_LAYER_WORLD) P(RR_PROF_MOUNTAIN, draw_mountain());
+        g->vec = NULL;
     }
     if(masked) gfx_set_col_mask(g, NULL);
     P(RR_PROF_OBJECTS, {
