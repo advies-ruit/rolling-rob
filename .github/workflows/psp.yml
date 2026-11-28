@@ -2,14 +2,16 @@
 # zipped as PSP/GAME/RollingRob/ for the memory stick. Built in the pspdev
 # Docker image (the toolchain with SDL2), pinned to a dated release
 # so a new toolchain never changes a build by surprise. Every push and pull
-# request: built and kept as an artifact. A tag v*: the zip goes into that
-# tag's release too.
+# request: built and kept as an artifact. For a tag v*, pages.yml calls this
+# workflow and puts the zip in the release with the other packages.
 name: PSP
 
 on:
   push:
+    branches: ['**']
   pull_request:
   workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read
@@ -30,10 +32,6 @@ jobs:
           docker run --rm -v "$PWD:/src" -w /src -e RR_VERSION="${{ github.ref_type == 'tag' && github.ref_name || '' }}" \
             "$PSPDEV_IMAGE" sh tools/build-psp.sh build-psp
           sudo chown -R "$(id -u)" build-psp third_party/lvgl
-      - name: Music (ffmpeg)
-        run: |
-          sudo apt-get update && sudo apt-get install -y ffmpeg zip
-          tools/music_prep.sh
       - name: Package
         run: tools/package-psp.sh build-psp out
       - uses: actions/upload-artifact@v7
@@ -42,21 +40,3 @@ jobs:
           path: out/Rolling-Rob-PSP.zip
           if-no-files-found: error
 
-  release:
-    # only for a tag: the zip into that tag's release (made if not there yet)
-    if: github.ref_type == 'tag' && startsWith(github.ref_name, 'v')
-    needs: psp
-    runs-on: ubuntu-24.04
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/download-artifact@v8
-        with:
-          name: package-psp
-      - name: Upload to the release
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.ref_name }}
-        run: |
-          gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1 || gh release create "$TAG" -R "$GITHUB_REPOSITORY" --verify-tag --title "$TAG"
-          gh release upload "$TAG" Rolling-Rob-PSP.zip -R "$GITHUB_REPOSITORY" --clobber

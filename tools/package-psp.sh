@@ -3,12 +3,10 @@
 # the rendered art (art-3d/, if there) and the music (music/mp3/), zipped. Unzip it in
 # the root of the memory stick (or of PPSSPP's memstick folder).
 #   tools/package-psp.sh [build_dir] [out_dir]   default: build-psp out
-# The music comes from tools/music_prep.sh (ffmpeg) if music/mp3 is missing.
 set -e
 B=${1:-build-psp}
 OUT=${2:-out}
 [ -f "$B/EBOOT.PBP" ] || { echo "no $B/EBOOT.PBP: run tools/build-psp.sh first"; exit 1; }
-[ -d music/mp3 ] || tools/music_prep.sh
 STAGE="$OUT/psp-stage"
 G="$STAGE/PSP/GAME/RollingRob"
 rm -rf "$STAGE"

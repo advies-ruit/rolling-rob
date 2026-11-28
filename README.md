@@ -147,7 +147,8 @@ packages; LVGL's SDL driver needs one change for it,
 `tools/psp/lvgl-sdl-psp.patch`, applied by the script), and
 `tools/package-psp.sh` zips it with the art and the music as
 `PSP/GAME/RollingRob/`. `.github/workflows/psp.yml` does both in the
-pspdev Docker image on every push and puts the zip in a tag's release.
+pspdev Docker image on every push; for a tag, `pages.yml` puts the zip in
+the release with the other packages.
 
 Where the desktop draws everything with the CPU, the PSP lets its GPU (the
 GE) put the game and the HUD together (`psp_display.c`), draw the painted
