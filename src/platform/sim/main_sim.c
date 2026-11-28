@@ -26,9 +26,65 @@
 #include "music.h"
 #include "app.h"
 #include "level.h"
+#ifndef __PSP__
 #define SDL_MAIN_HANDLED /* our own main(), no SDL2main library (Windows) */
+#endif
 #include <SDL2/SDL.h>
 #include "fbdev_sim.h" /* after SDL_MAIN_HANDLED: it includes SDL too */
+#ifdef __PSP__
+/* PSP / PS Vita (Adrenaline): SDL2main sets up the module and the exit
+ * callback and calls our main(); the buttons are read here (pad_poll). */
+#include <pspkernel.h>
+#include <pspctrl.h>
+#include <psppower.h>
+#include "src/display/lv_display_private.h" /* buf_act, for pad_shot */
+#include "psp_display.h"
+#include "psp_rob3d.h"
+#include "psp_3d.h"
+#include "art.h"
+PSP_HEAP_SIZE_KB(-1024); /* all memory but 1 MB for the system */
+
+/* HOME -> Quit. SDL2main's exit callback calls sceKernelExitGame() at once,
+ * with the Media Engine, the audio thread and the GE still busy, and the PSP
+ * then hangs on "Please wait" for a minute. Ours replaces it: the main loop
+ * sees s_psp_quit, puts everything away (psp_quit) and ends the game itself.
+ * Should that not happen within 3 s, the callback ends it anyway. */
+static volatile bool s_psp_quit, s_psp_quit_done;
+
+static int psp_exit_cb(int a, int b, void * c)
+{
+    (void)a, (void)b, (void)c;
+    s_psp_quit = true;
+    for(int i = 0; i < 300 && !s_psp_quit_done; i++) sceKernelDelayThread(10 * 1000);
+    sceKernelExitGame();
+    return 0;
+}
+
+static int psp_exit_thread(SceSize args, void * argp)
+{
+    (void)args, (void)argp;
+    sceKernelRegisterExitCallback(sceKernelCreateCallback("Rolling Rob exit", psp_exit_cb, NULL));
+    sceKernelSleepThreadCB();
+    return 0;
+}
+
+static void psp_exit_setup(void)
+{
+    SceUID th = sceKernelCreateThread("exit callback", psp_exit_thread, 0x11, 4 * 1024, PSP_THREAD_ATTR_USER, NULL);
+    if(th >= 0) sceKernelStartThread(th, 0, NULL);
+}
+
+static void psp_quit(void)
+{
+    printf("psp: quit\n");
+    music_shutdown(); /* audio thread, MP3 handles, Media Engine */
+    rr_art_quit();    /* the preload and the prebuild finish first */
+    psp3d_quit();
+    psp_display_quit();
+    s_psp_quit_done = true;
+    sceKernelExitGame();
+}
+#endif
 #ifdef __EMSCRIPTEN__
 #include <emscripten.h>
 #endif
@@ -86,9 +142,16 @@ static const Uint8 * keyboard_state(void)
     return s_fbdev ? s_fb_keys : SDL_GetKeyboardState(NULL);
 }
 
+#ifdef __PSP__
+static bool s_pad[SDL_NUM_SCANCODES]; /* PSP buttons held, as the keys they stand for */
+#define PAD_HELD(sc) s_pad[sc]
+#else
+#define PAD_HELD(sc) false
+#endif
+
 static bool key_down(const Uint8 * keys, SDL_Scancode sc)
 {
-    bool down = keys[sc] || s_key_latch[sc];
+    bool down = keys[sc] || s_key_latch[sc] || PAD_HELD(sc);
     s_key_latch[sc] = false;
     return down;
 }
@@ -105,6 +168,7 @@ static void poll_keyboard(void)
     game_input_key(RR_KEY_MUSIC, key_down(keys, SDL_SCANCODE_M));
     game_input_key(RR_KEY_NEXT_TRACK, key_down(keys, SDL_SCANCODE_N));
     game_input_key(RR_KEY_FPS, key_down(keys, SDL_SCANCODE_F));
+    game_input_key(RR_KEY_SFX, key_down(keys, SDL_SCANCODE_S));
 }
 
 /* Over the menu, a game or a page the presses are dropped, or a Space from
@@ -225,15 +289,17 @@ static int app_key_of(SDL_Scancode sc)
 bool app_key_held(int k)
 {
     const Uint8 * kb = keyboard_state();
-    if(k >= 'a' && k <= 'z') return kb[SDL_SCANCODE_A + (k - 'a')];
+#define HELD(sc) (kb[sc] || PAD_HELD(sc))
+    if(k >= 'a' && k <= 'z') return HELD(SDL_SCANCODE_A + (k - 'a'));
     switch(k) {
-        case APP_KEY_SPACE: return kb[SDL_SCANCODE_SPACE];
-        case APP_KEY_LEFT: return kb[SDL_SCANCODE_LEFT];
-        case APP_KEY_RIGHT: return kb[SDL_SCANCODE_RIGHT];
-        case APP_KEY_UP: return kb[SDL_SCANCODE_UP];
-        case APP_KEY_DOWN: return kb[SDL_SCANCODE_DOWN];
+        case APP_KEY_SPACE: return HELD(SDL_SCANCODE_SPACE);
+        case APP_KEY_LEFT: return HELD(SDL_SCANCODE_LEFT);
+        case APP_KEY_RIGHT: return HELD(SDL_SCANCODE_RIGHT);
+        case APP_KEY_UP: return HELD(SDL_SCANCODE_UP);
+        case APP_KEY_DOWN: return HELD(SDL_SCANCODE_DOWN);
         default: return false;
     }
+#undef HELD
 }
 
 /* A key went down: for the game (latched till its next poll) and the app. */
@@ -243,6 +309,97 @@ static void key_pressed(SDL_Scancode sc)
     int k = app_key_of(sc);
     if(k) app_key(k);
 }
+#ifdef __PSP__
+/* The PSP's buttons as the desktop keys, so game and app need no changes:
+ * D-pad (or the analog stick) = arrows, cross = Space (jump, hold to charge),
+ * circle = Enter, START = Esc (the app's menu), SELECT = A (art/original),
+ * triangle = M (music), square = N (next track), R = F (fps). */
+static const struct { unsigned bit; SDL_Scancode sc; } k_pad_map[] = {
+    { PSP_CTRL_LEFT, SDL_SCANCODE_LEFT },   { PSP_CTRL_RIGHT, SDL_SCANCODE_RIGHT },
+    { PSP_CTRL_UP, SDL_SCANCODE_UP },       { PSP_CTRL_DOWN, SDL_SCANCODE_DOWN },
+    { PSP_CTRL_CROSS, SDL_SCANCODE_SPACE }, { PSP_CTRL_CIRCLE, SDL_SCANCODE_RETURN },
+    { PSP_CTRL_START, SDL_SCANCODE_ESCAPE }, { PSP_CTRL_SELECT, SDL_SCANCODE_A },
+    { PSP_CTRL_TRIANGLE, SDL_SCANCODE_M },  { PSP_CTRL_SQUARE, SDL_SCANCODE_N },
+    { PSP_CTRL_RTRIGGER, SDL_SCANCODE_F },
+};
+
+static void pad_init(void)
+{
+    sceCtrlSetSamplingCycle(0);
+    sceCtrlSetSamplingMode(PSP_CTRL_MODE_ANALOG);
+}
+
+/* L: save what LVGL hands to SDL (the whole picture) and the game canvas as
+ * shot_N_disp.ppm / shot_N_canvas.ppm next to EBOOT.PBP -- for checking the
+ * port in an emulator whose window cannot be captured. */
+static void save_ppm(const char * path, const lv_draw_buf_t * b)
+{
+    if(b == NULL || b->data == NULL) return;
+    FILE * f = fopen(path, "wb");
+    if(f == NULL) return;
+    int w = (int)b->header.w, h = (int)b->header.h;
+    fprintf(f, "P6\n%d %d\n255\n", w, h);
+    for(int y = 0; y < h; y++) {
+        const uint32_t * row = (const uint32_t *)(b->data + (size_t)y * b->header.stride);
+        for(int x = 0; x < w; x++) {
+            uint8_t px[3] = { (uint8_t)(row[x] >> 16), (uint8_t)(row[x] >> 8), (uint8_t)row[x] };
+            fwrite(px, 1, 3, f);
+        }
+    }
+    fclose(f);
+}
+
+static void pad_shot(void)
+{
+    static int n;
+    char path[64];
+    lv_display_t * disp = lv_display_get_default();
+    snprintf(path, sizeof(path), "shot_%d_hud.ppm", n);
+    if(disp) save_ppm(path, disp->buf_act);
+    snprintf(path, sizeof(path), "shot_%d_screen.ppm", n);
+    psp_display_save_ppm(path);
+    snprintf(path, sizeof(path), "shot_%d_canvas.ppm", n);
+    save_ppm(path, s_draw_buf);
+    printf("saved shot %d\n", n++);
+}
+
+static void pad_poll(void)
+{
+    SceCtrlData d;
+    if(sceCtrlPeekBufferPositive(&d, 1) <= 0) return;
+    static unsigned prev;
+    if((d.Buttons & PSP_CTRL_LTRIGGER) && !(prev & PSP_CTRL_LTRIGGER)) pad_shot();
+    /* SELECT: original -> painted -> rendered -> the 3D view (psp_3d.c) ->
+     * original. The steps into and out of the 3D view are ours: the press
+     * that turns it on never reaches the game. */
+    static bool select_eaten;
+    if((d.Buttons & PSP_CTRL_SELECT) && !(prev & PSP_CTRL_SELECT) && app_game_input()) {
+        if(psp3d_on()) psp3d_set(false); /* and the game takes this press: -> original */
+        else if(rr_art_enabled() && rr_art_rendered()) {
+            psp3d_set(true);
+            select_eaten = true;
+        }
+    }
+    if(!(d.Buttons & PSP_CTRL_SELECT)) select_eaten = false;
+    prev = d.Buttons;
+    unsigned b = d.Buttons;
+    if(select_eaten) b &= ~(unsigned)PSP_CTRL_SELECT;
+    if(d.Lx < 48) b |= PSP_CTRL_LEFT;
+    if(d.Lx > 208) b |= PSP_CTRL_RIGHT;
+    if(d.Ly < 48) b |= PSP_CTRL_UP;
+    if(d.Ly > 208) b |= PSP_CTRL_DOWN;
+    for(size_t i = 0; i < sizeof(k_pad_map) / sizeof(k_pad_map[0]); i++) {
+        SDL_Scancode sc = k_pad_map[i].sc;
+        bool down = (b & k_pad_map[i].bit) != 0;
+        if(down && !s_pad[sc]) { /* a press: as a key-down event would be */
+            s_key_latch[sc] = true;
+            int k = app_key_of(sc);
+            if(k) app_key(k);
+        }
+        s_pad[sc] = down;
+    }
+}
+#endif
 
 static int SDLCALL event_filter(void * user, SDL_Event * e)
 {
@@ -301,10 +458,45 @@ static bool windowed_bot_step(void);
 static bool windowed_bot_begin(int level);
 static void windowed_bot_tick(void);
 static bool windowed_bot_on(void);
+#ifdef __PSP__
+/* Where a PSP frame goes (written to the log every ~2 s): the game's own
+ * stages (prof.c) plus our callback and the rest of the loop (LVGL's refresh
+ * and SDL putting the picture on screen). */
+#include <malloc.h>
+#include "prof.h"
+static float s_psp_jump; /* psp_level.txt's second number (testing) */
+static uint64_t s_psp_cb_ns, s_psp_loop_ns, s_psp_t0;
+static bool s_psp_new_frame; /* the canvas changed since the last psp_present() */
+static uint32_t s_psp_frames;
+static void psp_prof_loop(uint64_t loop_ns)
+{
+    s_psp_loop_ns += loop_ns;
+    uint64_t now = rr_prof_now();
+    if(s_psp_t0 == 0) s_psp_t0 = now;
+    if(now - s_psp_t0 < 2000000000ull || s_psp_frames == 0) return;
+    double f = s_psp_frames;
+    struct mallinfo mi = mallinfo();
+    double secs = (double)(now - s_psp_t0) / 1e9;
+    printf("psp: %.1f fps | callback %.2f ms | rest of loop %.2f ms | music %.1f%% of the CPU | heap %d KB used, %d KB free, %d KB never taken\n",
+           f / secs, (double)s_psp_cb_ns / 1e6 / f,
+           (double)(s_psp_loop_ns - s_psp_cb_ns) / 1e6 / f, (double)music_take_cpu_ns() / 1e7 / secs,
+           mi.uordblks / 1024, mi.fordblks / 1024, (int)(sceKernelMaxFreeMemSize() / 1024));
+    if(rr_draw_vec_frame() || rr_draw_vec()->n)
+        printf("psp: GE sky and mountain %s: %d triangles, %d unions%s\n", rr_draw_vec_frame() ? "on" : "off",
+               rr_draw_vec()->n / 3, rr_draw_vec()->group, rr_draw_vec()->overflow ? ", OVERFLOW" : "");
+    rr_prof_report(s_psp_frames);
+    s_psp_cb_ns = s_psp_loop_ns = 0;
+    s_psp_frames = 0;
+    s_psp_t0 = now;
+}
+#endif
 
 static void render_timer_cb(lv_timer_t * timer)
 {
     LV_UNUSED(timer);
+#ifdef __PSP__
+    uint64_t psp_t0 = rr_prof_now();
+#endif
     static uint32_t last_ms = 0;
     uint32_t now_ms = lv_tick_get();
     uint32_t dt_ms = last_ms == 0 ? 16 : now_ms - last_ms;
@@ -312,11 +504,22 @@ static void render_timer_cb(lv_timer_t * timer)
 #ifdef RR_FBDEV
     if(s_fbdev) fbdev_poll_keys(s_fb_keys, key_pressed);
 #endif
+#ifdef __PSP__
+    pad_poll();
+#endif
     if(windowed_bot_step()) dt_ms = 16; /* the bot plays as headless: 16 ms a frame */
     else if(app_game_input()) poll_keyboard();
     else drop_keys();
     Uint64 g = SDL_GetPerformanceCounter();
-    if(app_game_runs()) frame(dt_ms);
+    if(app_game_runs()) {
+#ifdef __PSP__
+        psp_rob3d_clear(); /* the frame's drawing says again where Rob is */
+#endif
+        frame(dt_ms);
+#ifdef __PSP__
+        s_psp_new_frame = true;
+#endif
+    }
     s_game_ms += ms_since(g);
     s_frames++;
     app_tick(dt_ms);
@@ -324,9 +527,18 @@ static void render_timer_cb(lv_timer_t * timer)
         /* the 3D demo: its bands into the game's canvas */
         app_render_bands((int)s_draw_buf->header.w, (int)s_draw_buf->header.h, canvas_band_sink, s_draw_buf);
         lv_obj_invalidate(s_canvas);
+#ifdef __PSP__
+        psp3d_canvas_used();
+        psp_rob3d_clear();
+        s_psp_new_frame = true;
+#endif
     }
     music_update();
     if(s_fps_overlay) fps_overlay_set_visible(s_fps || app_fps_wanted());
+#ifdef __PSP__
+    s_psp_cb_ns += rr_prof_now() - psp_t0;
+    s_psp_frames++;
+#endif
 }
 
 int rr_sdl_accelerated = 1; /* LV_SDL_ACCELERATED, see lv_conf.h */
@@ -381,6 +593,21 @@ static void find_data(void)
             if(chdir(base) != 0) fprintf(stderr, "cannot enter %s\n", base);
             SDL_free(base);
         }
+    }
+#endif
+#ifdef __PSP__
+    /* the times file next to EBOOT.PBP (the working directory is its folder) */
+    game_set_save_path("rolling_rob_times.txt");
+    game_set_touch_controls(false); /* no touchscreen: buttons only */
+    pad_init();
+    rr_art_set_rob_drawer(psp_rob3d_set); /* the GE draws the rendered Rob */
+    rr_art_set_gpu(true);                 /* and the whole art look (psp_art.c) */
+    {
+        /* the original look's sky and mountain too (psp_vec.c);
+         * psp_no_vec.txt: the CPU draws them, for comparing */
+        FILE * f = fopen("psp_no_vec.txt", "r");
+        if(f) fclose(f);
+        else rr_draw_set_vec_gpu(true);
     }
 #endif
 #ifdef _WIN32
@@ -583,7 +810,7 @@ static int run_windowed(float zoom, int level)
         fprintf(stderr, "no WebGL: drawing with SDL's software renderer\n");
     }
 #endif
-#ifndef __EMSCRIPTEN__
+#if !defined(__EMSCRIPTEN__) && !defined(__PSP__) /* the PSP: one screen, set up below */
     game_load_settings(); /* the saved Resolution choice, before the window */
     char why[512] = "";
     /* ROLLING_ROB_FBDEV: straight to the framebuffer, whatever SDL has */
@@ -623,6 +850,18 @@ static int run_windowed(float zoom, int level)
 #endif
     lv_init();
     lv_display_t * disp;
+#ifdef __PSP__
+    /* straight into video memory, see psp_display.c; no SDL window */
+    LV_UNUSED(zoom);
+    /* the desktop's window and screen code, unused here */
+    (void)event_filter;
+    (void)no_screen;
+    (void)sdl_screen;
+    (void)choose_size;
+    (void)s_mouse;
+    lv_tick_set_cb(SDL_GetTicks);
+    disp = psp_display_create(SCR_W, SCR_H);
+#else
 #ifdef RR_FBDEV
     if(s_fbdev) {
         disp = fbdev_display_create(SCR_W, SCR_H);
@@ -658,8 +897,14 @@ static int run_windowed(float zoom, int level)
     }
 #endif
     lv_sdl_window_set_title(disp, "Rolling Rob");
+#endif
+#ifdef __PSP__
+    /* the display is the HUD layer (ARGB8888, see psp_display.c) */
+    lv_obj_set_style_bg_opa(lv_display_get_screen_active(disp), LV_OPA_TRANSP, 0);
+#else
     sim_display_opaque(disp);
     }
+#endif
     /* Show every 60 Hz tick, not LVGL's default 33 ms (30 fps); the desktop
      * and the browser have the headroom for it.
      * In the browser the animation frame sets the pace, and the clock it is
@@ -669,12 +914,15 @@ static int run_windowed(float zoom, int level)
      * one on a 120 Hz screen. */
 #ifdef __EMSCRIPTEN__
     uint32_t refr_ms = 12;
+#elif defined(__PSP__)
+    uint32_t refr_ms = 8; /* every loop: the loop itself waits for the vblank */
 #else
     uint32_t refr_ms = 16;
 #endif
     const char * refr_env = getenv("ROLLING_ROB_REFR_MS");
     if(refr_env && atoi(refr_env) > 0) refr_ms = (uint32_t)atoi(refr_env);
     lv_timer_set_period(lv_display_get_refr_timer(disp), refr_ms);
+#ifndef __PSP__
     if(!s_fbdev) {
         s_mouse = lv_sdl_mouse_create();
         lv_sdl_keyboard_create();
@@ -682,12 +930,24 @@ static int run_windowed(float zoom, int level)
             if(SDL_GetWindowFromID(id)) s_window_id = id;
         SDL_SetEventFilter(event_filter, NULL);
     }
+#endif
 
     create_canvas();
+#ifdef __PSP__
+    lv_obj_set_hidden(s_canvas, true); /* shown by psp_present() */
+#endif
     game_init(SCR_W, SCR_H, VIEW_SCALE);
     if(windowed_bot_on()) { /* windowed_bot_begin, below */ }
     else if(level > 0) game_goto_level(level);
+    else if(level < 0) game_goto_level(0); /* the first level (psp_level.txt: -1) */
     else if(!s_no_title) game_title_begin();
+#ifdef __PSP__
+    if(level != 0 && s_psp_jump > 0) {
+        rr_bot_view_t bv;
+        game_get_bot_view(&bv);
+        game_debug_set_rob_x(bv.finish_line * s_psp_jump);
+    }
+#endif
     music_init();
     hud_enable_art_tile(true);
     if(!s_no_hud) {
@@ -698,7 +958,12 @@ static int run_windowed(float zoom, int level)
     /* --bot: it plays, from level 1 (or --level); after the app, which
      * draws on rand() too, so with --seed the run is the headless one */
     windowed_bot_begin(level);
+#ifdef __PSP__
+    psp3d_start();
+    fps_overlay_create(disp, psp_display_frames); /* LVGL now redraws only the HUD */
+#else
     fps_overlay_create(disp, NULL);
+#endif
     s_fps_overlay = true;
     fps_overlay_set_visible(s_fps || app_fps_wanted());
 
@@ -713,6 +978,23 @@ static int run_windowed(float zoom, int level)
         windowed_bot_tick();
         Uint64 a = SDL_GetPerformanceCounter();
         uint32_t sleep_ms = lv_timer_handler();
+#ifdef __PSP__
+        /* paced by the display: present waits for the flip before it to
+         * latch, so a new frame each vblank; otherwise just wait for one */
+        bool psp_shown = s_psp_new_frame || psp_display_hud_dirty();
+        if(psp_shown) {
+            psp_present(s_draw_buf);
+            s_psp_new_frame = false;
+        }
+        double loop_ms = ms_since(a);
+        psp_prof_loop((uint64_t)(loop_ms * 1e6));
+        app_note_loop_ms((float)loop_ms);
+        LV_UNUSED(sleep_ms);
+        (void)log_at;
+        (void)busy_ms;
+        if(!psp_shown) psp_wait_vblank();
+        if(s_psp_quit) psp_quit();
+#else
         double loop_ms = ms_since(a);
         busy_ms += loop_ms;
         app_note_loop_ms((float)loop_ms);
@@ -736,6 +1018,7 @@ static int run_windowed(float zoom, int level)
         (void)busy_ms;
 #endif
         if(sleep_ms) SDL_Delay(sleep_ms);
+#endif
     }
 #endif
     return 0;
@@ -931,6 +1214,20 @@ static int run_headless(int frames, const char * out_path, int level)
 
 int main(int argc, char ** argv)
 {
+#ifdef __PSP__
+    /* no console: messages go to a file next to EBOOT.PBP */
+    FILE * trunc = fopen("rolling_rob_log.txt", "w"); /* both streams append, or they overwrite each other */
+    if(trunc) fclose(trunc);
+    if(freopen("rolling_rob_log.txt", "a", stdout)) setvbuf(stdout, NULL, _IONBF, 0);
+    if(freopen("rolling_rob_log.txt", "a", stderr)) setvbuf(stderr, NULL, _IONBF, 0);
+    printf("Rolling Rob PSP start\n");
+    /* the CPU stays at the 222 MHz the system starts with (it saves the
+     * battery, and 60 fps does not need more); the GE draws the rendered look */
+    printf("psp: CPU %d MHz, bus %d MHz\n", scePowerGetCpuClockFrequencyInt(), scePowerGetBusClockFrequencyInt());
+    setenv("ROLLING_ROB_PROFILE", "1", 1);
+    rr_prof_init();
+    psp_exit_setup();
+#endif
     SDL_SetMainReady();
 #ifdef _WIN32
     /* Windows: the screen's own pixels at 125 % or 150 %, in points as on a
@@ -1020,6 +1317,18 @@ int main(int argc, char ** argv)
     /* a larger picture needs less window zoom for the same window (the
      * desktop chooses in choose_size) */
     if(!s_zoom_given && s_k > 1) zoom = zoom / (float)s_k < 1.0f ? 1.0f : zoom / (float)s_k;
+#endif
+#ifdef __PSP__
+    {
+        /* testing: psp_level.txt next to EBOOT.PBP starts straight in that level */
+        FILE * lf = fopen("psp_level.txt", "r");
+        if(lf) {
+            if(fscanf(lf, "%d", &level) != 1) level = 0;
+            /* a second number: Rob moved to that share of the track (0..1) */
+            if(fscanf(lf, "%f", &s_psp_jump) != 1) s_psp_jump = 0;
+            fclose(lf);
+        }
+    }
 #endif
     return run_windowed(zoom, level);
 }

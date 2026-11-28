@@ -28,4 +28,7 @@ void music_update(void);
 
 void music_shutdown(void);
 
+/* Time spent decoding in the audio callback since the last call (ns). */
+unsigned long long music_take_cpu_ns(void);
+
 #endif /* ROLLING_ROB_MUSIC_H */

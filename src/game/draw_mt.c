@@ -21,7 +21,11 @@ static long rr_ncpu(void)
 #else
 #define rr_aligned_alloc aligned_alloc
 #define rr_aligned_free free
+#ifdef __PSP__
+static long rr_ncpu(void) { return 1; } /* one core for us, no sysconf */
+#else
 static long rr_ncpu(void) { return sysconf(_SC_NPROCESSORS_ONLN); }
+#endif
 #endif
 
 /*
@@ -61,8 +65,8 @@ static bool s_bottom_up;
 void rr_draw_set_band_order(bool bottom_up) { s_bottom_up = bottom_up; }
 
 /* One buffer per thread, reused; it only has to hold one band. */
-static _Thread_local uint32_t * t_band;
-static _Thread_local size_t t_band_size;
+static RR_TLS uint32_t * t_band;
+static RR_TLS size_t t_band_size;
 
 static void draw_bands(void)
 {

@@ -39,6 +39,8 @@ static float s_view_h;
 
 static rr_terrain_t s_terrain;
 static int32_t s_level;
+static rr_terrain_t s_next_terrain; /* game_peek_next_terrain() */
+static int32_t s_next_level = -1;
 
 static struct {
     float x, y, vx, vy, rotation;
@@ -193,8 +195,14 @@ static void update_confetti(void)
     }
 }
 
+/* counted for the sound effects (game_get_sfx_view) */
+static uint32_t s_sfx_explosions, s_sfx_fireworks;
+static float s_sfx_explosion_x, s_sfx_firework_x;
+
 static void create_firework(float x, float y)
 {
+    s_sfx_fireworks++;
+    s_sfx_firework_x = x;
     const int32_t particles = 50;
     for(int32_t i = 0; i < particles; i++) {
         float angle = ((float)M_PI * 2.0f * (float)i) / (float)particles;
@@ -225,6 +233,8 @@ static void update_fireworks(void)
 
 static void create_explosion(float x, float y)
 {
+    s_sfx_explosions++;
+    s_sfx_explosion_x = x;
     for(int32_t i = 0; i < 30; i++) {
         float angle = ((float)M_PI * 2.0f * (float)i) / 30.0f;
         float speed = randf() * 5.0f + 2.0f;
@@ -289,6 +299,7 @@ static rr_music_order_t s_music_order = RR_MUSIC_SHUFFLE;
 static char s_music_title[64];
 static int32_t s_music_pos_ms;
 static bool s_fps_on;
+static bool s_sfx_on = true, s_sfx_available;
 
 bool game_fps_enabled(void) { return s_fps_on; }
 
@@ -302,6 +313,15 @@ void game_set_scale_choice(int k)
     times_save();
 }
 void game_load_settings(void) { times_load(); }
+void game_set_sfx_available(bool available) { s_sfx_available = available; }
+bool game_sfx_available(void) { return s_sfx_available; }
+bool game_sfx_enabled(void) { return s_sfx_on; }
+void game_set_sfx_enabled(bool on)
+{
+    if(on == s_sfx_on) return;
+    s_sfx_on = on;
+    times_save();
+}
 
 void game_set_fps_enabled(bool on)
 {
@@ -382,6 +402,7 @@ static void times_load(void)
         else if(strcmp(key, "order") == 0 && ms >= 0 && ms < RR_MUSIC_ORDERS) s_music_order = (rr_music_order_t)ms;
         else if(strcmp(key, "fps") == 0) s_fps_on = ms != 0;
         else if(strcmp(key, "scale") == 0 && ms >= 0 && ms <= 4) s_scale_choice = ms;
+        else if(strcmp(key, "sfx") == 0) s_sfx_on = ms != 0;
     }
     fclose(fp);
     if(chosen && art >= 0) {
@@ -408,6 +429,7 @@ static void times_save(void)
     fprintf(fp, "order 0 %d\n", (int)s_music_order);
     fprintf(fp, "fps 0 %d\n", s_fps_on ? 1 : 0);
     if(s_scale_choice) fprintf(fp, "scale 0 %d\n", s_scale_choice);
+    fprintf(fp, "sfx 0 %d\n", s_sfx_on ? 1 : 0);
     fclose(fp);
 }
 
@@ -508,7 +530,9 @@ void game_goto_level(int32_t level)
         s_run_next_level = -1;
     }
     s_level = level;
-    rr_terrain_generate(&s_terrain, &rr_levels[level]);
+    if(level == s_next_level) s_terrain = s_next_terrain; /* made ahead (game_peek_next_terrain) */
+    else rr_terrain_generate(&s_terrain, &rr_levels[level]);
+    s_next_level = -1;
     rr_entities_generate(level, &s_terrain);
     s_camera_x = 0;
     s_camera_y = 0;
@@ -546,6 +570,16 @@ void game_get_bot_view(rr_bot_view_t * out)
     out->won = s_game_won;
     out->finish_line = s_terrain.finish_line;
     out->level_time_ms = (float)game_get_level_time_ms();
+}
+
+const rr_terrain_t * game_peek_next_terrain(int32_t level)
+{
+    if(level < 0 || level >= RR_LEVEL_COUNT) return NULL;
+    if(level != s_next_level) {
+        rr_terrain_generate(&s_next_terrain, &rr_levels[level]);
+        s_next_level = level;
+    }
+    return &s_next_terrain;
 }
 
 float game_terrain_height(float x) { return rr_terrain_height_at(&s_terrain, x); }
@@ -797,6 +831,12 @@ void game_input_key(rr_key_t key, bool pressed)
             down = pressed;
             break;
         }
+        case RR_KEY_SFX: {
+            static bool down;
+            if(pressed && !down) game_set_sfx_enabled(!s_sfx_on);
+            down = pressed;
+            break;
+        }
     }
 }
 
@@ -925,7 +965,7 @@ static void physics_step(void)
             int32_t seconds_left = 5 - s_auto_advance_steps / 60;
             char base[160];
             snprintf(base, sizeof(base), k_win_messages[(s_auto_advance_steps / 60) % ARRAY_LEN(k_win_messages)], s_level + 1);
-            if(seconds_left > 0) snprintf(s_message, sizeof(s_message), "%s Next in %d...", base, seconds_left);
+            if(seconds_left > 0) snprintf(s_message, sizeof(s_message), "%s Next in %d...", base, (int)seconds_left);
             else snprintf(s_message, sizeof(s_message), "%s Loading next level...", base);
         }
         if(s_auto_advance_steps == AUTO_ADVANCE_STEPS) {
@@ -968,6 +1008,34 @@ static void update_camera(void)
     if(s_camera_y > 200.0f) s_camera_y = 200.0f;
 }
 
+static void (*s_step_hook)(void);
+void game_set_step_hook(void (*hook)(void)) { s_step_hook = hook; }
+
+void game_get_sfx_view(rr_sfx_view_t * out)
+{
+    rr_sfx_view_t v;
+    memset(&v, 0, sizeof(v));
+    v.level = s_level;
+    v.title = s_title;
+    v.started = s_game_started;
+    v.over = s_game_over;
+    v.won = s_game_won;
+    v.rob_x = s_rob.x;
+    v.rob_y = s_rob.y;
+    v.rob_vy = s_rob.vy;
+    v.rob_radius = s_rob.radius;
+    v.jumps_used = s_rob.jumps_used;
+    v.on_ground = s_rob.on_ground;
+    v.charging = charging(&v.charge_power);
+    v.camera_x = s_camera_x;
+    v.view_w = s_view_w;
+    v.explosions = s_sfx_explosions;
+    v.explosion_x = s_sfx_explosion_x;
+    v.fireworks = s_sfx_fireworks;
+    v.firework_x = s_sfx_firework_x;
+    *out = v;
+}
+
 void game_update(uint32_t dt_ms)
 {
     static float accumulator_ms = 0;
@@ -979,6 +1047,7 @@ void game_update(uint32_t dt_ms)
         physics_step();
         celebration_step();
         if(s_title) title_camera_step();
+        if(s_step_hook) s_step_hook();
         accumulator_ms -= FIXED_STEP_MS;
     }
 
@@ -1051,6 +1120,8 @@ typedef struct {
     int align;
     int dx, dy, w, h; /* image origin relative to the queued (x, y) */
     uint32_t * pm;    /* premultiplied ARGB */
+    uint32_t * gpu;   /* the same for the GPU path (art.h), made when first needed */
+    int gpu_stride;
 } text_sprite_t;
 
 #define TEXT_SPRITES 48
@@ -1159,6 +1230,27 @@ static void band_text(gfx_ctx_t * g, const gfx_text_t * items, int n)
     }
 }
 
+/* The GPU path: the queued text as pictures in the scene. */
+static void gpu_text(void)
+{
+    for(int i = 0; i < gfx_text_count; i++) {
+        const gfx_text_t * t = &gfx_text_queue[i];
+        const lv_font_t * font = font_for_px(t->size_px);
+        text_sprite_t * ts = NULL;
+        for(int pass = 0; pass < 2 && ts == NULL; pass++) {
+            if(pass) ts_make(t);
+            for(int k = 0; k < s_ts_n; k++)
+                if(ts_match(&s_ts[k], t, font)) {
+                    ts = &s_ts[k];
+                    break;
+                }
+        }
+        if(ts == NULL) continue;
+        if(ts->gpu == NULL) ts->gpu = rr_art_to_gpu(ts->pm, ts->w, ts->h, &ts->gpu_stride);
+        if(ts->gpu) rr_art_add_text(ts->gpu, ts->w, ts->h, ts->gpu_stride, (int)t->x + ts->dx, (int)t->y + ts->dy);
+    }
+}
+
 static void fill_view(rr_view_t * out);
 
 bool game_render_bands_missed(void) { return s_ts_miss_n > 0; }
@@ -1229,7 +1321,8 @@ void game_render(lv_obj_t * canvas)
     fill_view(&v);
     rr_draw_frame_parallel((uint32_t *)buf->data, (int)buf->header.w, (int)buf->header.h,
                            (int)(buf->header.stride / 4), &v, s_scale);
-    RR_PROF(RR_PROF_TEXT, draw_queued_text(canvas));
+    if(rr_art_gpu_frame() || rr_draw_vec_frame()) RR_PROF(RR_PROF_TEXT, gpu_text());
+    else RR_PROF(RR_PROF_TEXT, draw_queued_text(canvas));
     lv_obj_invalidate(canvas);
 }
 

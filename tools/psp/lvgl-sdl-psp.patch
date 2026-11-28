@@ -1,0 +1,28 @@
+diff --git a/src/drivers/sdl/lv_sdl_sw.c b/src/drivers/sdl/lv_sdl_sw.c
+index b936724a9..27e1e4f0e 100644
+--- a/src/drivers/sdl/lv_sdl_sw.c
++++ b/src/drivers/sdl/lv_sdl_sw.c
+@@ -185,8 +185,23 @@ static lv_result_t resize_display(lv_display_t * display)
+     if(ddata->texture) SDL_DestroyTexture(ddata->texture);
+ 
+ 
++#ifdef __PSP__
++    /* Rolling Rob: SDL's PSP renderer swizzles STATIC textures after their
++     * first draw, and SDL_UpdateTexture then writes linear rows into the
++     * swizzled layout (the picture comes out as narrow repeated copies).
++     * STREAMING textures are never swizzled. */
++    ddata->texture = SDL_CreateTexture(ddata->renderer, px_format,
++                                       SDL_TEXTUREACCESS_STREAMING, display->hor_res, display->ver_res);
++    /* An XRGB8888 display's top byte is not alpha; the PSP renderer blends
++     * with it anyway (most of the picture came out see-through): copy as is. */
++    if(cf == LV_COLOR_FORMAT_XRGB8888) {
++        SDL_SetTextureBlendMode(ddata->texture, SDL_BLENDMODE_NONE);
++        return LV_RESULT_OK;
++    }
++#else
+     ddata->texture = SDL_CreateTexture(ddata->renderer, px_format,
+                                        SDL_TEXTUREACCESS_STATIC, display->hor_res, display->ver_res);
++#endif
+     SDL_SetTextureBlendMode(ddata->texture, SDL_BLENDMODE_BLEND);
+     return LV_RESULT_OK;
+ }

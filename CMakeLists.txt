@@ -93,7 +93,7 @@ set(RR_APP_SOURCES src/app/app.c src/app/tetris_view.c src/tetris/tetris.c
                    src/app/fractal_view.c src/fractal/fractal.c)
 
 add_executable(rolling_rob_sim src/platform/sim/main_sim.c src/platform/sim/bot.c
-               src/platform/sim/music.c src/platform/sim/app_info_sdl.c src/platform/sim/fbdev_sim.c
+               src/platform/sim/music.c src/platform/sim/sfx.c src/platform/sim/app_info_sdl.c src/platform/sim/fbdev_sim.c
                ${RR_APP_SOURCES})
 target_compile_options(rolling_rob_sim PRIVATE ${RR_WARNINGS})
 target_include_directories(rolling_rob_sim PRIVATE third_party/miniaudio src/app src/tetris src/g2048 src/r3d src/snake src/breakout src/mines src/fractal src/platform/sim)
@@ -166,7 +166,26 @@ else()
     if(SDL2_INCLUDE_DIRS)
         target_include_directories(lvgl PUBLIC ${SDL2_INCLUDE_DIRS})
     endif()
+    if(PLATFORM_PSP)
+        # PSP / PS Vita (Adrenaline), psp-cmake from pspdev: SDL2main sets
+        # up the module; the result is EBOOT.PBP. Put art/ and music/ next
+        # to it in PSP/GAME/RollingRob/. Build: tools/build-psp.sh
+        target_link_libraries(rolling_rob_sim PRIVATE SDL2::SDL2main pspgum pspgu psppower pspmp3 psputility)
+        target_sources(rolling_rob_sim PRIVATE src/platform/sim/psp_display.c src/platform/sim/psp_rob3d.c
+                       src/platform/sim/psp_art.c src/platform/sim/psp_vec.c src/platform/sim/psp_3d.c
+                       src/platform/sim/psp_3d_models.c)
+        # the 3D models are tables of a default spec with fields overridden
+        set_source_files_properties(src/platform/sim/psp_3d.c src/platform/sim/psp_3d_models.c PROPERTIES
+                                    COMPILE_OPTIONS "-Wno-override-init;-Wno-missing-field-initializers")
+        # 64-bit atomics (the MIPS Allegrex has only 32-bit ll/sc)
+        target_link_libraries(rolling_rob_game PUBLIC atomic)
+        # the EBOOT is stripped: keep a map to look up addresses
+        target_link_options(rolling_rob_sim PRIVATE -Wl,-Map=rolling_rob_sim.map)
+    endif()
     target_link_libraries(rolling_rob_sim PRIVATE rolling_rob_game ${RR_SDL2})
+    if(PLATFORM_PSP)
+        create_pbp_file(TARGET rolling_rob_sim TITLE "Rolling Rob")
+    endif()
 endif()
 if(WIN32)
     # Windows (mingw-w64 cross build): a GUI program linked fully static.

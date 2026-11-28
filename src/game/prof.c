@@ -8,7 +8,7 @@ bool rr_prof_on;
 static uint64_t s_acc[RR_PROF_N];
 static const char * const s_name[RR_PROF_N] = {
     "update", "render", "  sky", "  mountain", "  objects", "  rob+fx", "  overlay", "lvgl refr",
-    "  mask", "  join", "  text", "submit", "p.wait", "p.copy", "p.hud",
+    "  mask", "  join", "  text", "submit", "p.wait", "p.copy", "p.hud", "p.pan",
 };
 
 void rr_prof_init(void)

@@ -85,7 +85,11 @@ static lv_obj_t * s_ui, * s_info, * s_hint;
 static double cpu_ms(void) /* this thread's CPU time */
 {
     struct timespec t;
+#ifdef CLOCK_THREAD_CPUTIME_ID
     clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t);
+#else
+    clock_gettime(CLOCK_MONOTONIC, &t); /* PSP: one thread, wall time is close enough */
+#endif
     return (double)t.tv_sec * 1000.0 + (double)t.tv_nsec / 1e6;
 }
 

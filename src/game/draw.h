@@ -88,6 +88,19 @@ void rr_draw_prepare(int screen_w, int screen_h);
  * before rr_draw_frame() runs, once per frame; rr_draw_frame_parallel does. */
 void rr_draw_sky_mask(uint32_t * px, int w, int h, int stride_px, const rr_view_t * v, float view_scale);
 
+/* The original look's sky and mountain drawn by a GPU (the PSP's GE): with
+ * this on (before the first frame), a frame drawn with
+ * rr_draw_frame_parallel() records them as triangles (gfx_vec_t) instead of
+ * rasterizing them, fills the canvas with GFX_KEY, and draws the rest over
+ * that as usual; a blend onto a key pixel reads the sky gradient or the
+ * ground colour under it through gfx_backdrop (the decorations under a
+ * translucent figure are left out of that). The platform draws the
+ * triangles, then the canvas with the key skipped. Not for the art looks or
+ * band rendering. */
+void rr_draw_set_vec_gpu(bool on);
+bool rr_draw_vec_frame(void);              /* the last prepared frame used it */
+const gfx_vec_t * rr_draw_vec(void);       /* its triangles */
+
 /* Draws a frame into `px` on up to four threads (ROLLING_ROB_THREADS=N
  * overrides; 1 = single-threaded). The pixels are identical either way. */
 /* Preferred thread count, before the first frame; 0 = one per core. Every

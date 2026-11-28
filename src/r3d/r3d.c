@@ -1382,7 +1382,7 @@ static void threads_start(void)
     long n = s_want_threads;
     const char * env = getenv("R3D_THREADS");
     if(env) n = atol(env);
-#ifndef _WIN32
+#if !defined(_WIN32) && !defined(__PSP__)
     if(n <= 0) n = sysconf(_SC_NPROCESSORS_ONLN);
 #endif
     if(n < 1) n = 1;

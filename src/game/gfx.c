@@ -97,7 +97,7 @@ static void blend_span_solid(uint32_t * row, int x0, int x1, gfx_color_t c, uint
     const uint16x8_t vkr = vdupq_n_u16((uint16_t)kr), vkg = vdupq_n_u16((uint16_t)kg), vkb = vdupq_n_u16((uint16_t)kb);
     const uint16x8_t one = vdupq_n_u16(1);
     const int16x8_t vy = vdupq_n_s16((int16_t)y);
-    const bool bd = gfx_backdrop.px != 0;
+    const bool bd = gfx_backdrop.px != 0 || gfx_backdrop.fn != 0;
     for(; x + 8 <= x1; x += 8) {
         if(bd) {
             /* Undrawn background under these lanes: put the real pixels in
@@ -411,6 +411,153 @@ void gfx_add_stop(gfx_ctx_t * g, float pos, gfx_color_t color)
 }
 
 /* ------------------------------------------------------------------ */
+/* Recording for a GPU (gfx_vec_t)                                     */
+/* ------------------------------------------------------------------ */
+
+static int ellipse_segments(float rd);
+
+/* the paint's colour at a point, with the context's global alpha in it */
+static inline uint32_t vec_col(const gfx_ctx_t * g, const gfx_paint_t * p, float x, float y, uint32_t cov)
+{
+    (void)g;
+    gfx_color_t c = paint_at(p, x, y);
+    uint32_t a = ((c >> 24) * cov + 127) / 255;
+    return a << 24 | (c & 0x00FFFFFFu);
+}
+
+static RR_TLS float s_vec_z; /* the union group being recorded, 0 = none */
+
+static inline void vec_tri(gfx_ctx_t * g, float x0, float y0, uint32_t c0, float x1, float y1, uint32_t c1,
+                           float x2, float y2, uint32_t c2)
+{
+    gfx_vec_t * r = g->vec;
+    if((c0 | c1 | c2) >> 24 == 0) return; /* wholly transparent */
+    if(r->n + 3 > r->max) {
+        r->overflow = true;
+        return;
+    }
+    gfx_vec_vtx_t * v = r->v + r->n;
+    v[0] = (gfx_vec_vtx_t){ c0, x0, y0, s_vec_z };
+    v[1] = (gfx_vec_vtx_t){ c1, x1, y1, s_vec_z };
+    v[2] = (gfx_vec_vtx_t){ c2, x2, y2, s_vec_z };
+    r->n += 3;
+}
+
+/* A device-space rectangle, as the CPU fills it (whole pixels). */
+static void vec_rect(gfx_ctx_t * g, int x0, int y0, int x1, int y1, const gfx_paint_t * p)
+{
+    uint32_t cov = cov_from_alpha(g);
+    float fx0 = (float)x0, fy0 = (float)y0, fx1 = (float)x1, fy1 = (float)y1;
+    uint32_t a = vec_col(g, p, fx0, fy0, cov), b = vec_col(g, p, fx1, fy0, cov);
+    uint32_t c = vec_col(g, p, fx1, fy1, cov), d = vec_col(g, p, fx0, fy1, cov);
+    vec_tri(g, fx0, fy0, a, fx1, fy0, b, fx1, fy1, c);
+    vec_tri(g, fx0, fy0, a, fx1, fy1, c, fx0, fy1, d);
+}
+
+/* Each subpath as a fan from the average of its points. */
+static void vec_polygon(gfx_ctx_t * g, const float * xs, const float * ys, int n, const int * sub_start, int sub_n,
+                        const gfx_paint_t * p)
+{
+    uint32_t cov = cov_from_alpha(g);
+    if(cov == 0) return;
+    int parts = 0;
+    for(int s = 0; s < sub_n; s++) parts += (s + 1 < sub_n ? sub_start[s + 1] : n) - sub_start[s] >= 3;
+    if(parts > 1) s_vec_z = (float)++g->vec->group;
+    for(int s = 0; s < sub_n; s++) {
+        int i0 = sub_start[s], i1 = s + 1 < sub_n ? sub_start[s + 1] : n;
+        int m = i1 - i0;
+        if(m < 3) continue;
+        float cx = 0, cy = 0;
+        for(int i = i0; i < i1; i++) {
+            cx += xs[i];
+            cy += ys[i];
+        }
+        cx /= (float)m;
+        cy /= (float)m;
+        uint32_t cc = vec_col(g, p, cx, cy, cov);
+        uint32_t c0 = vec_col(g, p, xs[i0], ys[i0], cov), cp = c0;
+        for(int i = i0; i < i1; i++) {
+            int j = i + 1 < i1 ? i + 1 : i0;
+            uint32_t cj = j == i0 ? c0 : vec_col(g, p, xs[j], ys[j], cov);
+            vec_tri(g, cx, cy, cc, xs[i], ys[i], cp, xs[j], ys[j], cj);
+            cp = cj;
+        }
+    }
+    s_vec_z = 0;
+}
+
+/* An ellipse; a radial gradient around its centre as rings, one per stop. */
+static void vec_ellipse(gfx_ctx_t * g, float cx, float cy, float rx, float ry, const gfx_paint_t * p)
+{
+    uint32_t cov = cov_from_alpha(g);
+    if(cov == 0 || rx <= 0 || ry <= 0) return;
+    if(rx < 1.0f && ry < 1.0f) {
+        /* smaller than a pixel: one pixel, as faint as the dot's area */
+        float k = 3.14159265f * rx * ry;
+        int x = (int)floorf(cx), y = (int)floorf(cy);
+        uint32_t c = vec_col(g, p, cx, cy, (uint32_t)((float)cov * (k > 1 ? 1 : k) + 0.5f));
+        vec_tri(g, (float)x, (float)y, c, (float)x + 1, (float)y, c, (float)x + 1, (float)y + 1, c);
+        vec_tri(g, (float)x, (float)y, c, (float)x + 1, (float)y + 1, c, (float)x, (float)y + 1, c);
+        return;
+    }
+    int n = ellipse_segments(rx > ry ? rx : ry);
+    float rad[GFX_MAX_STOPS + 3];
+    int nr = 0;
+    if(p->type == GFX_PAINT_RADIAL && fabsf(p->x0 - cx) < 0.5f && fabsf(p->y0 - cy) < 0.5f && p->stop_count > 0) {
+        float span = p->r1 - p->r0;
+        if(p->r0 > 0) rad[nr++] = p->r0;
+        for(int k = 0; k < p->stop_count; k++) {
+            float r = p->r0 + p->stop_pos[k] * span;
+            if(r > (nr ? rad[nr - 1] : 0) + 0.25f) rad[nr++] = r;
+        }
+    }
+    float rmax = rx > ry ? rx : ry;
+    while(nr > 0 && rad[nr - 1] >= rmax) nr--;
+    rad[nr++] = rmax; /* the rim, scaled to the ellipse below */
+    uint32_t cc = vec_col(g, p, cx, cy, cov);
+    float px[GFX_MAX_STOPS + 3], py[GFX_MAX_STOPS + 3], qx[GFX_MAX_STOPS + 3], qy[GFX_MAX_STOPS + 3];
+    uint32_t pc[GFX_MAX_STOPS + 3], qc[GFX_MAX_STOPS + 3];
+    for(int i = 0; i <= n; i++) {
+        float a = 6.2831853f * (float)i / (float)n;
+        float ux = cosf(a), uy = sinf(a);
+        float ex = ux * rx, ey = uy * ry, el = sqrtf(ex * ex + ey * ey);
+        for(int k = 0; k < nr; k++) {
+            float r = k == nr - 1 ? el : (rad[k] < el ? rad[k] : el);
+            float f = el > 0 ? r / el : 0;
+            qx[k] = cx + ex * f;
+            qy[k] = cy + ey * f;
+            qc[k] = vec_col(g, p, qx[k], qy[k], cov);
+        }
+        if(i > 0) {
+            vec_tri(g, cx, cy, cc, px[0], py[0], pc[0], qx[0], qy[0], qc[0]);
+            for(int k = 1; k < nr; k++) {
+                vec_tri(g, px[k - 1], py[k - 1], pc[k - 1], px[k], py[k], pc[k], qx[k], qy[k], qc[k]);
+                vec_tri(g, px[k - 1], py[k - 1], pc[k - 1], qx[k], qy[k], qc[k], qx[k - 1], qy[k - 1], qc[k - 1]);
+            }
+        }
+        for(int k = 0; k < nr; k++) {
+            px[k] = qx[k];
+            py[k] = qy[k];
+            pc[k] = qc[k];
+        }
+    }
+}
+
+/* A line one pixel wide, as faint as the hairline's strength. */
+static void vec_hairline(gfx_ctx_t * g, float x0, float y0, float x1, float y1, float strength,
+                         const gfx_paint_t * p)
+{
+    uint32_t cov = (uint32_t)((float)cov_from_alpha(g) * strength + 0.5f);
+    if(cov == 0) return;
+    float dx = x1 - x0, dy = y1 - y0, len = sqrtf(dx * dx + dy * dy);
+    if(len < 1e-4f) return;
+    float nx = -dy / len * 0.5f, ny = dx / len * 0.5f;
+    uint32_t a = vec_col(g, p, x0, y0, cov), b = vec_col(g, p, x1, y1, cov);
+    vec_tri(g, x0 + nx, y0 + ny, a, x1 + nx, y1 + ny, b, x1 - nx, y1 - ny, b);
+    vec_tri(g, x0 + nx, y0 + ny, a, x1 - nx, y1 - ny, b, x0 - nx, y0 - ny, a);
+}
+
+/* ------------------------------------------------------------------ */
 /* Polygon scanline fill (even-odd), device space                      */
 /* ------------------------------------------------------------------ */
 
@@ -424,6 +571,10 @@ static void polygon_rows(gfx_ctx_t * g, const float * xs, const float * ys, int 
 static void fill_polygon_device(gfx_ctx_t * g, const float * xs, const float * ys, int n,
                                 const int * sub_start, int sub_n, const gfx_paint_t * paint)
 {
+    if(g->vec) {
+        vec_polygon(g, xs, ys, n, sub_start, sub_n, paint);
+        return;
+    }
     polygon_rows(g, xs, ys, n, sub_start, sub_n, paint, NULL);
 }
 
@@ -479,9 +630,9 @@ static void polygon_rows(gfx_ctx_t * g, const float * xs, const float * ys, int 
     #define MAX_SPAN_ROWS 2048
     bool use_active = n > 24 && y1 - y0 + 2 <= MAX_SPAN_ROWS;
     int n_edges = 0, next_start = 0, n_active = 0;
-    static _Thread_local struct { int16_t ia, ib; int first, last; } edges[GFX_PATH_MAX];
-    static _Thread_local int16_t by_first[GFX_PATH_MAX], active[GFX_PATH_MAX];
-    static _Thread_local int count[MAX_SPAN_ROWS + 1];
+    static RR_TLS struct { int16_t ia, ib; int first, last; } edges[GFX_PATH_MAX];
+    static RR_TLS int16_t by_first[GFX_PATH_MAX], active[GFX_PATH_MAX];
+    static RR_TLS int count[MAX_SPAN_ROWS + 1];
     if(use_active) {
         for(int s = 0; s < sub_n; s++) {
             int i0 = sub_start[s];
@@ -655,6 +806,10 @@ static void fill_quad_device(gfx_ctx_t * g, float x0, float y0, float x1, float 
 
 static void fill_ellipse_device(gfx_ctx_t * g, float cx, float cy, float rx, float ry, const gfx_paint_t * paint)
 {
+    if(g->vec) {
+        vec_ellipse(g, cx, cy, rx, ry, paint);
+        return;
+    }
     uint32_t cov = cov_from_alpha(g);
     if(cov == 0 || rx <= 0 || ry <= 0) return;
 
@@ -758,6 +913,10 @@ void gfx_fill_rect(gfx_ctx_t * g, float x, float y, float w, float h)
         int iy0 = (int)floorf(dy0 + 0.5f), iy1 = (int)floorf(dy1 + 0.5f);
         if(ix1 <= ix0) ix1 = ix0 + 1; /* sub-pixel rects still leave a mark */
         if(iy1 <= iy0) iy1 = iy0 + 1;
+        if(g->vec) {
+            vec_rect(g, ix0, iy0, ix1, iy1, &g->fill);
+            return;
+        }
         uint32_t cov = cov_from_alpha(g);
         if(iy0 < g->y_lo) iy0 = g->y_lo;
         iy1 = row_end(g, iy1);
@@ -825,6 +984,16 @@ void gfx_vgradient_device(gfx_ctx_t * g, int y_top, int y_bottom, gfx_color_t to
     if(y_bottom > g->h) y_bottom = g->h;
     int rows = y_bottom - y_top;
     if(rows <= 0) return;
+    if(g->vec) {
+        /* the colour runs linearly down the rows: one quad */
+        gfx_color_t a = lerp_color(top, bottom, t_start), b = lerp_color(top, bottom, t_end);
+        a |= 0xFF000000u;
+        b |= 0xFF000000u;
+        float x1 = (float)g->w, y0 = (float)y_top, y1 = (float)y_bottom;
+        vec_tri(g, 0, y0, a, x1, y0, a, x1, y1, b);
+        vec_tri(g, 0, y0, a, x1, y1, b, 0, y1, b);
+        return;
+    }
     int end = row_end(g, y_bottom); /* the gradient still spans y_top..y_bottom */
     for(int y = first_row(g, y_top); y < end; y += g->row_step) {
         float t = t_start + (t_end - t_start) * ((float)(y - y_top) / (float)rows);
@@ -905,6 +1074,10 @@ static inline void plot_aa(gfx_ctx_t * g, int x, int y, float c, const gfx_paint
 static void hairline_device(gfx_ctx_t * g, float x0, float y0, float x1, float y1, float strength,
                             const gfx_paint_t * paint)
 {
+    if(g->vec) {
+        vec_hairline(g, x0, y0, x1, y1, strength, paint);
+        return;
+    }
     uint32_t cov = (uint32_t)((float)cov_from_alpha(g) * strength + 0.5f);
     if(cov == 0) return;
     bool steep = fabsf(y1 - y0) > fabsf(x1 - x0);
@@ -1132,6 +1305,24 @@ void gfx_close_path(gfx_ctx_t * g) { (void)g; /* subpaths are implicitly closed 
 void gfx_fill(gfx_ctx_t * g)
 {
     fill_polygon_device(g, g->px_x, g->px_y, g->path_n, g->subpath_start, g->subpath_n, &g->fill);
+}
+
+void gfx_fill_below(gfx_ctx_t * g)
+{
+    int n = g->path_n;
+    if(!g->vec || g->subpath_n != 1 || n < 4) {
+        gfx_fill(g);
+        return;
+    }
+    uint32_t cov = cov_from_alpha(g);
+    const float * xs = g->px_x, * ys = g->px_y;
+    float b = ys[n - 1];
+    for(int i = 0; i + 1 < n - 2; i++) {
+        uint32_t c0 = vec_col(g, &g->fill, xs[i], ys[i], cov), c1 = vec_col(g, &g->fill, xs[i + 1], ys[i + 1], cov);
+        uint32_t d0 = vec_col(g, &g->fill, xs[i], b, cov), d1 = vec_col(g, &g->fill, xs[i + 1], b, cov);
+        vec_tri(g, xs[i], ys[i], c0, xs[i + 1], ys[i + 1], c1, xs[i + 1], b, d1);
+        vec_tri(g, xs[i], ys[i], c0, xs[i + 1], b, d1, xs[i], b, d0);
+    }
 }
 
 void gfx_stroke(gfx_ctx_t * g)

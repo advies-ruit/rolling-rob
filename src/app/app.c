@@ -374,6 +374,9 @@ static void rob_order(int dir)
 static bool rob_has_music(void) { return game_music_available(); }
 static const char * rob_fps_value(void) { return game_fps_enabled() ? "on" : "off"; }
 static void rob_fps(int dir) { (void)dir; game_set_fps_enabled(!game_fps_enabled()); }
+static const char * rob_sfx_value(void) { return game_sfx_enabled() ? "on" : "off"; }
+static void rob_sfx(int dir) { (void)dir; game_set_sfx_enabled(!game_sfx_enabled()); }
+static bool rob_has_sfx(void) { return game_sfx_available(); }
 
 /* The picture size (the desktop program): auto or 1-4 times the LCD, from
  * the next start; the value says what runs now, or that a restart is due. */
@@ -436,6 +439,7 @@ static const page_row_t k_rob_rows[] = {
     { "Track", NULL, rob_track_value, rob_track, rob_has_music, 'n' },
     { "Volume", NULL, rob_volume_value, rob_volume, rob_has_music, 0 },
     { "Order", NULL, rob_order_value, rob_order, rob_has_music, 'o' },
+    { "Sound effects", NULL, rob_sfx_value, rob_sfx, rob_has_sfx, 's' },
     { "Frame counter", NULL, rob_fps_value, rob_fps, NULL, 'f' },
     { "Resolution", NULL, rob_scale_value, rob_scale, rob_scale_shown, 0 },
     { "Restart at this resolution", NULL, NULL, rob_scale_restart, rob_scale_restart_shown, 0 },

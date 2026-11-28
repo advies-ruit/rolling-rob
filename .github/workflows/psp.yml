@@ -1,0 +1,42 @@
+# The PSP / PS Vita (Adrenaline) build: EBOOT.PBP plus the art and music,
+# zipped as PSP/GAME/RollingRob/ for the memory stick. Built in the pspdev
+# Docker image (the toolchain with SDL2), pinned to a dated release
+# so a new toolchain never changes a build by surprise. Every push and pull
+# request: built and kept as an artifact. For a tag v*, pages.yml calls this
+# workflow and puts the zip in the release with the other packages.
+name: PSP
+
+on:
+  push:
+    branches: ['**']
+  pull_request:
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+env:
+  PSPDEV_IMAGE: pspdev/pspdev:v20261101
+
+jobs:
+  psp:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: true
+      - name: Build (pspdev)
+        run: |
+          git -C third_party/lvgl apply ../../tools/psp/lvgl-sdl-psp.patch
+          docker run --rm -v "$PWD:/src" -w /src -e RR_VERSION="${{ github.ref_type == 'tag' && github.ref_name || '' }}" \
+            "$PSPDEV_IMAGE" sh tools/build-psp.sh build-psp
+          sudo chown -R "$(id -u)" build-psp third_party/lvgl
+      - name: Package
+        run: tools/package-psp.sh build-psp out
+      - uses: actions/upload-artifact@v7
+        with:
+          name: package-psp
+          path: out/Rolling-Rob-PSP.zip
+          if-no-files-found: error
+
